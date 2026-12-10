@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+.claude/
+# a library kept inside the repo (CAIRN_HOME=./data) must never be committed
+/data/

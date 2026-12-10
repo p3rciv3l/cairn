@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>ellipse{fill:#1a1a19}@media (prefers-color-scheme:dark){ellipse{fill:#ecece8}}</style>
+  <ellipse cx="16" cy="25" rx="11" ry="4.4"/>
+  <ellipse cx="16.6" cy="15.6" rx="7.4" ry="3.7"/>
+  <ellipse cx="15.4" cy="7.6" rx="4.4" ry="2.9"/>
+</svg>

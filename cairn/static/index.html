@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>cairn</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+<header id="top">
+  <nav id="crumbs" aria-label="Breadcrumb"></nav>
+  <div id="tools">
+    <form id="search-form" role="search">
+      <input id="search" name="q" type="search" placeholder="Search" autocomplete="off" spellcheck="false" aria-label="Search">
+    </form>
+    <button id="new-channel" type="button" class="btn">New channel</button>
+    <a id="about-link" class="quiet" href="/about">About</a>
+  </div>
+</header>
+<main id="page"></main>
+<div id="overlay" hidden></div>
+<div id="modal" hidden></div>
+<div id="toasts" aria-live="polite"></div>
+<div id="dropzone" hidden><div>Drop to add to this channel</div></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>
