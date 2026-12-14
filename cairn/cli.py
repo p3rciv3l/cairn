@@ -19,7 +19,9 @@ def _serve(args: argparse.Namespace) -> None:
     home = data_home()
     allowed = {f"127.0.0.1:{args.port}", f"localhost:{args.port}", f"[::1]:{args.port}"}
     allowed |= {h.strip() for h in os.environ.get("CAIRN_ALLOWED_HOSTS", "").split(",") if h.strip()}
-    app = create_app(Library(home), allowed_hosts=allowed)
+    lib = Library(home)
+    lib.warm_media()
+    app = create_app(lib, allowed_hosts=allowed)
     url = f"http://127.0.0.1:{args.port}"
     print(f"cairn {__version__}\n  library  {home}\n  open     {url}", flush=True)
     if args.open:

@@ -66,11 +66,44 @@ CREATE TABLE IF NOT EXISTS imports (
     PRIMARY KEY (source, kind, remote_id)
 );
 
+-- Readable article text pulled out of a link's page (markdown), for Reader mode and search.
+CREATE TABLE IF NOT EXISTS readers (
+    block_id    INTEGER PRIMARY KEY REFERENCES blocks(id) ON DELETE CASCADE,
+    markdown    TEXT NOT NULL DEFAULT '',
+    words       INTEGER NOT NULL DEFAULT 0,
+    error       TEXT NOT NULL DEFAULT '',
+    fetched_at  TEXT NOT NULL
+);
+
+-- Folders group channels on the home page. A channel is in at most one folder.
+CREATE TABLE IF NOT EXISTS folders (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    position    INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL
+);
+
 -- rowid = block id * 2 for blocks, channel id * 2 + 1 for channels
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     title, body, tokenize = "unicode61 remove_diacritics 2"
 );
 """
+
+
+# Columns added after the first release: (table, column, definition). Added in place on open.
+COLUMNS = [
+    ("channels", "folder_id", "INTEGER REFERENCES folders(id) ON DELETE SET NULL"),
+    ("channels", "pinned_at", "TEXT NOT NULL DEFAULT ''"),
+    ("connections", "pinned_at", "TEXT NOT NULL DEFAULT ''"),
+]
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    for table, column, definition in COLUMNS:
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    conn.commit()
 
 
 def now() -> str:
@@ -102,6 +135,7 @@ class Database:
         try:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            migrate(conn)
         finally:
             conn.close()
 

@@ -10,6 +10,7 @@ Layout under the files dir:
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import os
 import re
@@ -25,6 +26,7 @@ from PIL import Image, ImageOps
 Image.MAX_IMAGE_PIXELS = 300_000_000
 
 THUMB_PX = 640
+MEDIUM_PX = 1280
 DISPLAY_PX = 2400
 HUGE_PX = 3600
 WEB_IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/svg+xml"}
@@ -154,7 +156,8 @@ class Store:
                 width, height = frame.size
                 has_alpha = frame.mode in ("RGBA", "LA", "PA") or "transparency" in frame.info
                 frame = frame.convert("RGBA" if has_alpha else "RGB")
-                out = {"thumb": "", "display": "", "width": width, "height": height, "mime": detected}
+                out = {"thumb": "", "display": "", "width": width, "height": height, "mime": detected,
+                       "animated": animated}
                 thumb = frame.copy()
                 thumb.thumbnail((THUMB_PX, THUMB_PX), Image.Resampling.LANCZOS)
                 out["thumb"] = self._save_webp(thumb, self._derived(rel, "t"), 82)
@@ -165,6 +168,20 @@ class Store:
                 return out
         except Exception:
             return None
+
+    def medium(self, rel: str) -> str:
+        """A 1280px copy for sharp tiles on zoomed or high-density screens, made on first use."""
+        out = self._derived(rel, "m")
+        if (self.root / out).is_file():
+            return out
+        try:
+            with Image.open(self.path(rel)) as im:
+                frame = ImageOps.exif_transpose(im)
+                frame = frame.convert("RGBA" if frame.mode in ("RGBA", "LA", "PA") else "RGB")
+                frame.thumbnail((MEDIUM_PX, MEDIUM_PX), Image.Resampling.LANCZOS)
+                return self._save_webp(frame, out, 86)
+        except Exception:
+            return ""
 
     def _thumb_from(self, picture: Path, rel: str) -> str:
         try:
@@ -193,6 +210,60 @@ class Store:
                     return ""
                 if tmp.exists() and tmp.stat().st_size > 0:
                     return self._thumb_from(tmp, rel)
+            return ""
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def media_info(self, rel: str) -> dict:
+        """Duration (seconds) and picture size of a video or audio file, if ffprobe is installed."""
+        if not shutil.which("ffprobe"):
+            return {}
+        try:
+            done = subprocess.run(
+                ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(self.path(rel))],
+                capture_output=True, timeout=60, text=True,
+            )
+            data = json.loads(done.stdout or "{}")
+        except Exception:
+            return {}
+        info: dict = {}
+        try:
+            info["duration"] = round(float(data.get("format", {}).get("duration")), 2)
+        except (TypeError, ValueError):
+            pass
+        streams = data.get("streams") or []
+        video = next((st for st in streams if st.get("codec_type") == "video" and not st.get("disposition", {}).get("attached_pic")), None)
+        if video:
+            info.update(width=video.get("width"), height=video.get("height"), vcodec=video.get("codec_name", ""))
+        audio = next((st for st in streams if st.get("codec_type") == "audio"), None)
+        if audio:
+            info["acodec"] = audio.get("codec_name", "")
+        return info
+
+    def playable_copy(self, rel: str) -> str:
+        """Convert a video browsers can't play into H.264/AAC mp4. Returns the copy's path, or ""."""
+        if not shutil.which("ffmpeg"):
+            return ""
+        stem = Path(rel).stem
+        out_rel = f"v/{stem[:2]}/{stem}.mp4"
+        out = self.path(out_rel)
+        if out.exists() and out.stat().st_size:
+            return out_rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.new_tmp(".mp4")
+        try:
+            done = subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-i", str(self.path(rel)), "-map", "0:v:0?", "-map", "0:a:0?",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:a", "aac", "-b:a", "160k",
+                 "-movflags", "+faststart", str(tmp)],
+                capture_output=True, timeout=60 * 60,
+            )
+            if done.returncode != 0 or not tmp.exists() or not tmp.stat().st_size:
+                return ""
+            os.replace(tmp, out)
+            return out_rel
+        except Exception:
             return ""
         finally:
             tmp.unlink(missing_ok=True)

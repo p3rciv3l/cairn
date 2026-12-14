@@ -14,15 +14,17 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from . import discover
 from .library import Invalid, Library, NotFound
-from .web import EMBED_HOSTS
 
 STATIC = Path(__file__).parent / "static"
 
 PAGE_CSP = (
     "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
     "style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; "
-    "form-action 'self'; frame-ancestors 'none'; frame-src 'self' " + " ".join(f"https://{h}" for h in sorted(EMBED_HOSTS))
+    # frames: any https page, for the link "Preview website" (I) view. Those frames are always
+    # sandboxed to scripts only (no same-origin, forms or popups), so they cannot reach cairn.
+    "form-action 'self'; frame-ancestors 'none'; frame-src 'self' https:"
 )
 # stored files that could carry script (svg, html, ...) are never allowed to run it
 INERT_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
@@ -37,6 +39,29 @@ class ChannelIn(BaseModel):
 class ChannelPatch(BaseModel):
     title: str | None = None
     description: str | None = None
+    pinned: bool | None = None
+    folder_id: int | None = None  # send null to take the channel out of its folder
+
+
+class FolderIn(BaseModel):
+    name: str
+
+
+class FolderPatch(BaseModel):
+    name: str | None = None
+    position: int | None = None
+
+
+class PinIn(BaseModel):
+    block_id: int | None = None
+    child: str | None = None
+    pinned: bool = True
+
+
+class BulkIn(BaseModel):
+    action: str
+    block_ids: list[int]
+    channel: str = ""
 
 
 class BlockIn(BaseModel):
@@ -47,6 +72,7 @@ class BlockIn(BaseModel):
     description: str = ""
     image: str = ""
     source_url: str = ""
+    fetch: bool = True  # False: save the url as given, without requesting the page
 
 
 class BlockPatch(BaseModel):
@@ -115,15 +141,49 @@ def create_app(lib: Library, allowed_hosts: set[str] | None = None) -> FastAPI:
 
     @app.patch("/api/channels/{slug}")
     def update_channel(slug: str, body: ChannelPatch):
-        return lib.update_channel(slug, body.title, body.description)
+        channel = lib.get_channel(slug)
+        if body.title is not None or body.description is not None:
+            channel = lib.update_channel(slug, body.title, body.description)
+        if "folder_id" in body.model_fields_set:
+            channel = lib.set_channel_folder(channel["slug"], body.folder_id)
+        if body.pinned is not None:
+            channel = lib.pin_channel(channel["slug"], body.pinned)
+        return channel
 
     @app.delete("/api/channels/{slug}")
     def delete_channel(slug: str, orphans: str = "keep"):
         return lib.delete_channel(slug, delete_orphans=orphans == "delete")
 
     @app.get("/api/channels/{slug}/contents")
-    def channel_contents(slug: str, offset: int = 0, limit: int = 60, sort: str = "desc"):
-        return lib.channel_contents(slug, offset, limit, sort)
+    def channel_contents(slug: str, offset: int = 0, limit: int = 60, sort: str = "desc", order: str = "", seed: int = 1):
+        return lib.channel_contents(slug, offset, limit, sort, order, seed)
+
+    @app.post("/api/channels/{slug}/pin")
+    def pin(slug: str, body: PinIn):
+        if (body.block_id is None) == (body.child is None):
+            raise Invalid("pin a block or a channel")
+        done = lib.pin(slug, [body.block_id] if body.block_id is not None else [],
+                       [body.child] if body.child else [], body.pinned)
+        if not done:
+            raise NotFound("that isn't in this channel")
+        return {"ok": True}
+
+    @app.get("/api/folders")
+    def list_folders():
+        return lib.list_folders()
+
+    @app.post("/api/folders")
+    def create_folder(body: FolderIn):
+        return lib.create_folder(body.name)
+
+    @app.patch("/api/folders/{folder_id}")
+    def update_folder(folder_id: int, body: FolderPatch):
+        return lib.update_folder(folder_id, body.name, body.position)
+
+    @app.delete("/api/folders/{folder_id}")
+    def delete_folder(folder_id: int):
+        lib.delete_folder(folder_id)
+        return {"ok": True}
 
     @app.post("/api/channels/{slug}/reorder")
     def reorder(slug: str, body: ReorderIn):
@@ -147,14 +207,27 @@ def create_app(lib: Library, allowed_hosts: set[str] | None = None) -> FastAPI:
     # ---- blocks ---------------------------------------------------------
 
     @app.get("/api/blocks")
-    def list_blocks(offset: int = 0, limit: int = 60, kind: str = "", unconnected: bool = False):
-        return lib.list_blocks(offset, limit, kind, unconnected)
+    def list_blocks(offset: int = 0, limit: int = 60, kind: str = "", unconnected: bool = False,
+                    order: str = "newest", seed: int = 1):
+        return lib.list_blocks(offset, limit, kind, unconnected, order, seed)
+
+    @app.get("/api/feed")
+    def feed(offset: int = 0, limit: int = 12):
+        return lib.feed(offset, limit)
+
+    @app.get("/api/random")
+    def random_block():
+        return lib.random_block()
+
+    @app.post("/api/bulk")
+    def bulk(body: BulkIn):
+        return lib.bulk(body.action, body.block_ids, body.channel)
 
     @app.post("/api/blocks")
     def create_block(body: BlockIn):
         if body.url:
             return lib.add_url(body.url, title=body.title, description=body.description,
-                               image=body.image, channel=body.channel)
+                               image=body.image, channel=body.channel, fetch_page=body.fetch)
         if body.text:
             return lib.add_text(body.text, title=body.title, description=body.description,
                                 source_url=body.source_url, channel=body.channel)
@@ -179,6 +252,14 @@ def create_app(lib: Library, allowed_hosts: set[str] | None = None) -> FastAPI:
     def get_block(block_id: int):
         return lib.get_block(block_id)
 
+    @app.post("/api/blocks/{block_id}/reader")
+    def fetch_reader(block_id: int):
+        return lib.fetch_reader(block_id)
+
+    @app.post("/api/blocks/{block_id}/media")
+    def media_details(block_id: int):
+        return lib.media_details(block_id)
+
     @app.patch("/api/blocks/{block_id}")
     def update_block(block_id: int, body: BlockPatch):
         return lib.update_block(block_id, body.title, body.description, body.content)
@@ -200,8 +281,16 @@ def create_app(lib: Library, allowed_hosts: set[str] | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/search")
-    def search(q: str = "", offset: int = 0, limit: int = 60):
-        return lib.search(q, offset, limit)
+    def search(q: str = "", offset: int = 0, limit: int = 60, kind: str = "", channel: str = "",
+               sort: str = "relevance"):
+        return lib.search(q, offset, limit, kind, channel, sort)
+
+    @app.get("/api/discover")
+    def discover_search(q: str = "", page: int = 1):
+        try:
+            return discover.search(q, page)
+        except discover.Unavailable as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=502)
 
     @app.get("/api/stats")
     def stats():
@@ -219,6 +308,10 @@ def create_app(lib: Library, allowed_hosts: set[str] | None = None) -> FastAPI:
             path = lib.store.path(rel)
         except ValueError:
             return PlainTextResponse("not found", status_code=404)
+        if rel.startswith("m/") and not path.is_file():
+            stem = Path(rel).stem
+            if not (stem.isalnum() and lib.medium_file(stem) == rel):
+                return PlainTextResponse("not found", status_code=404)
         if rel.startswith("tmp/") or not path.is_file():
             return PlainTextResponse("not found", status_code=404)
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"

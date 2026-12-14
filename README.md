@@ -32,10 +32,8 @@ That is `uv run python -m cairn --open`: it installs what it needs on first run,
 - **Connect** a block (or a whole channel) to any number of channels. Deleting a channel never deletes
   its blocks unless you ask it to.
 - **Search** across titles, notes, descriptions, file names and link text, as you type.
-- **Save from any page** with the bookmarklet on the About page: it saves the page you're on, or the
-  text you've selected as a note.
 - **Export** any channel as a zip of its files, notes and a `contents.json`.
-- Light and dark themes, following the system unless you choose one on the About page.
+- Light and dark themes, following the system unless you pick one with the round switch in the bottom-right corner.
 
 | Key | |
 | --- | --- |

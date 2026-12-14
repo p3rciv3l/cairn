@@ -324,3 +324,312 @@ def test_frontend_and_unknown_api_routes(client):
     assert "script-src 'self'" in page.headers["content-security-policy"]
     assert client.get("/api/nope").status_code == 404
     assert client.get("/static/app.js").status_code == 200
+
+
+ARTICLE = (
+    "<html><head><title>On Stones</title></head><body><nav>Home · Archive · About</nav><article>"
+    "<h1>On Stones</h1>"
+    + "".join(f"<p>Paragraph {n}: walkers stack stones along the ridge so the next person finds the path "
+              f"through fog, and each cairn is added to by whoever passes, a shared and patient marker.</p>"
+              for n in range(6))
+    + "<p>A final word about <a href='https://example.org/moss'>moss</a>.</p></article>"
+    "<footer>Copyright nobody</footer><script>alert(1)</script></body></html>"
+)
+
+
+def fake_page(markup):
+    return lambda url, http, new_tmp: web.Fetched(
+        "page", url=url, mime="text/html", page=web.parse_page(markup, url), markup=markup)
+
+
+def test_reader_text_is_saved_searchable_and_safe(client, monkeypatch):
+    client.post("/api/channels", json={"title": "Reading"})
+    monkeypatch.setattr(web, "embed_for", lambda url, http: None)
+    monkeypatch.setattr(web, "fetch", fake_page(ARTICLE))
+    link = client.post("/api/blocks", json={"channel": "reading", "url": "https://example.com/stones"}).json()
+    assert link["has_reader"] is True
+
+    block = client.get(f"/api/blocks/{link['id']}").json()
+    reader = block["reader"]
+    assert reader["words"] > 80 and "walkers stack stones" in reader["html"]
+    assert 'href="https://example.org/moss"' in reader["html"]
+    assert "alert" not in reader["html"] and "<script" not in reader["html"] and "Copyright" not in reader["html"]
+    # the article's words are searchable, not only its title
+    assert client.get("/api/search", params={"q": "patient marker"}).json()["total"] == 1
+
+    # deleting the block takes its reader text with it
+    client.delete(f"/api/blocks/{link['id']}")
+    assert client.get("/api/search", params={"q": "patient marker"}).json()["total"] == 0
+
+
+def test_reader_fetched_later_and_its_failures(client, monkeypatch):
+    client.post("/api/channels", json={"title": "Reading"})
+    monkeypatch.setattr(web, "embed_for", lambda url, http: None)
+    monkeypatch.setattr(web, "download_image", lambda url, http, new_tmp: None)
+    # a page with no article in it: saved as a link, no reader
+    monkeypatch.setattr(web, "fetch", fake_page("<html><head><title>Shop</title></head><body>Buy now</body></html>"))
+    link = client.post("/api/blocks", json={"channel": "reading", "url": "https://example.com/shop"}).json()
+    assert "has_reader" not in link
+    assert client.get(f"/api/blocks/{link['id']}").json()["reader"] is None
+
+    # asking again after the page changed picks the text up
+    monkeypatch.setattr(web, "fetch", fake_page(ARTICLE))
+    again = client.post(f"/api/blocks/{link['id']}/reader").json()
+    assert again["reader"]["words"] > 80 and again["reader_error"] == ""
+
+    # an unreachable page keeps the old link and says why
+    monkeypatch.setattr(web, "fetch", lambda url, http, new_tmp: web.Fetched("error", url=url, error="offline"))
+    failed = client.post(f"/api/blocks/{link['id']}/reader").json()
+    assert failed["reader"] is None and "offline" in failed["reader_error"]
+
+    note = client.post("/api/blocks", json={"channel": "reading", "text": "just a note"}).json()
+    assert client.post(f"/api/blocks/{note['id']}/reader").status_code == 400
+    assert client.post("/api/blocks/9999/reader").status_code == 404
+
+
+def test_extract_article_needs_real_text():
+    assert web.extract_article("", "https://e.com") == ""
+    assert web.extract_article("<html><body><p>Too short.</p></body></html>", "https://e.com") == ""
+    assert "walkers stack stones" in web.extract_article(ARTICLE, "https://e.com")
+
+
+def test_reader_splits_br_separated_paragraphs():
+    paras = [f"Paragraph {n} has plenty of its own words, so that the essay is long enough to count as "
+             f"a real article worth reading, and number {n} differs from the others. " * 3 for n in range(4)]
+    old_style = f"<html><body><table><tr><td><font>{'<br /><br />'.join(paras)}</font></td></tr></table></body></html>"
+    text = web.extract_article(old_style, "https://e.com/essay")
+    assert text.count("\n\n") >= 3
+
+
+def test_table_orders(client):
+    client.post("/api/channels", json={"title": "Table"})
+    client.post("/api/channels", json={"title": "Elsewhere"})
+    made = {}
+    for name in ("banana", "apple", "cherry"):
+        made[name] = client.post("/api/blocks", json={"channel": "table", "text": name, "title": name}).json()
+    # cherry is also in another channel
+    client.post("/api/connections", json={"channel": "elsewhere", "block_id": made["cherry"]["id"]})
+    client.post("/api/connections", json={"channel": "table", "child": "elsewhere"})
+
+    def titles(**params):
+        items = client.get("/api/channels/table/contents", params=params).json()["items"]
+        return [i["title"] for i in items]
+
+    assert titles() == ["Elsewhere", "cherry", "apple", "banana"], "hand-arranged order by default"
+    assert titles(order="title") == ["apple", "banana", "cherry", "Elsewhere"]
+    assert titles(order="oldest")[0] == "banana" and titles(order="newest")[0] == "Elsewhere"
+    assert titles(order="connections")[0] == "cherry"
+    items = client.get("/api/channels/table/contents").json()["items"]
+    assert {i["title"]: i["connections_count"] for i in items} == {"Elsewhere": 1, "cherry": 2, "apple": 1, "banana": 1}
+
+    # random is a stable shuffle for a given seed, so paging doesn't repeat or skip
+    first = titles(order="random", seed=7)
+    assert sorted(first) == sorted(titles()) and first == titles(order="random", seed=7)
+    paged = titles(order="random", seed=7, limit=2) + titles(order="random", seed=7, limit=2, offset=2)
+    assert paged == first
+    assert client.get("/api/channels/table/contents", params={"order": "nope"}).status_code == 400
+
+
+def test_search_syntax_and_filters(client):
+    for title in ("Walks", "Desk"):
+        client.post("/api/channels", json={"title": title})
+    a = client.post("/api/blocks", json={"channel": "walks", "text": "granite cairn on the north ridge"}).json()
+    b = client.post("/api/blocks", json={"channel": "walks", "text": "limestone cairn by the river"}).json()
+    c = client.post("/api/blocks", json={"channel": "desk", "text": "granite worktop, north light"}).json()
+
+    def ids(q, **params):
+        return [i["id"] for i in client.get("/api/search", params={"q": q, **params}).json()["items"]]
+
+    assert set(ids("granite")) == {a["id"], c["id"]}
+    assert ids('"north ridge"') == [a["id"]], "phrases match exactly"
+    assert set(ids("cairn -limestone")) == {a["id"]}, "-word excludes"
+    assert set(ids("limestone OR worktop")) == {b["id"], c["id"]}
+    assert set(ids("granite in:walks")) == {a["id"]}
+    assert set(ids("granite", channel="desk")) == {c["id"]}
+    assert ids("granite kind:image") == []
+    assert ids("granite", sort="oldest") == [a["id"], c["id"]]
+    found = client.get("/api/search", params={"q": "ridge"}).json()
+    assert "\x02ridge\x03" in found["items"][0]["snippet"]
+    assert client.get("/api/search", params={"q": "x in:nowhere"}).json()["filters"]["channel_missing"]
+    assert client.get("/api/search", params={"q": '"unclosed OR -'}).status_code == 200
+
+
+def test_tags_are_gone(client):
+    block = client.post("/api/blocks", json={"text": "a note"}).json()
+    assert "tags" not in block
+    assert client.get("/api/tags").status_code in (404, 405)
+    assert client.put(f"/api/blocks/{block['id']}/tags", json={"tags": ["x"]}).status_code in (404, 405)
+    assert client.post("/api/bulk", json={"action": "tag", "block_ids": [block["id"]]}).status_code == 400
+
+
+def test_pins_folders_and_random(client):
+    client.post("/api/channels", json={"title": "Pile"})
+    made = [client.post("/api/blocks", json={"channel": "pile", "text": f"n{i}"}).json() for i in range(4)]
+    assert client.post("/api/channels/pile/pin", json={"block_id": made[0]["id"]}).status_code == 200
+    items = client.get("/api/channels/pile/contents").json()["items"]
+    assert [i["content"] for i in items] == ["n0", "n3", "n2", "n1"] and items[0]["pinned"]
+    assert client.get("/api/channels/pile/contents", params={"order": "oldest"}).json()["items"][0]["content"] == "n0"
+    client.post("/api/channels/pile/pin", json={"block_id": made[0]["id"], "pinned": False})
+    assert client.get("/api/channels/pile/contents").json()["items"][0]["content"] == "n3"
+    assert client.post("/api/channels/pile/pin", json={"block_id": 999}).status_code == 404
+
+    client.post("/api/channels", json={"title": "Other"})
+    client.patch("/api/channels/pile", json={"pinned": True})
+    assert [c["slug"] for c in client.get("/api/channels").json()][0] == "pile"
+
+    folder = client.post("/api/folders", json={"name": "  Studio  "}).json()
+    assert folder["name"] == "Studio" and folder["count"] == 0
+    moved = client.patch("/api/channels/other", json={"folder_id": folder["id"]}).json()
+    assert moved["folder_id"] == folder["id"]
+    assert client.get("/api/folders").json()[0]["count"] == 1
+    assert client.patch("/api/folders/%d" % folder["id"], json={"name": "Shop"}).json()["name"] == "Shop"
+    assert client.patch("/api/channels/other", json={"folder_id": None}).json()["folder_id"] is None
+    client.patch("/api/channels/other", json={"folder_id": folder["id"]})
+    client.delete("/api/folders/%d" % folder["id"])
+    assert client.get("/api/channels/other").json()["folder_id"] is None, "channels outlive their folder"
+    assert client.patch("/api/channels/other", json={"folder_id": 12345}).status_code == 404
+
+    assert client.get("/api/random").json()["id"] in {b["id"] for b in made}
+    shuffled = [i["id"] for i in client.get("/api/blocks", params={"order": "random", "seed": 5}).json()["items"]]
+    assert sorted(shuffled) == sorted(b["id"] for b in made)
+
+
+def test_bulk_actions(client):
+    for title in ("From", "To"):
+        client.post("/api/channels", json={"title": title})
+    ids = [client.post("/api/blocks", json={"channel": "from", "text": f"b{i}"}).json()["id"] for i in range(3)]
+    assert client.post("/api/bulk", json={"action": "connect", "block_ids": ids + [999], "channel": "to"}).json()["done"] == 3
+    assert client.get("/api/channels/to").json()["count"] == 3
+    assert client.post("/api/bulk", json={"action": "pin", "block_ids": ids[:1], "channel": "to"}).json()["done"] == 1
+    assert client.post("/api/bulk", json={"action": "disconnect", "block_ids": ids[:2], "channel": "from"}).json()["done"] == 2
+    assert client.get("/api/channels/from").json()["count"] == 1
+    assert client.post("/api/bulk", json={"action": "delete", "block_ids": ids[1:]}).json()["done"] == 2
+    assert client.get("/api/channels/to").json()["count"] == 1
+    assert client.post("/api/bulk", json={"action": "explode", "block_ids": ids}).status_code == 400
+    assert client.post("/api/bulk", json={"action": "connect", "block_ids": ids}).status_code == 400
+    assert client.post("/api/bulk", json={"action": "delete", "block_ids": []}).status_code == 400
+
+
+def test_old_library_gains_new_columns(tmp_path):
+    import sqlite3
+    path = tmp_path / "old" / "cairn.db"
+    path.parent.mkdir()
+    old = sqlite3.connect(path)
+    old.executescript("CREATE TABLE channels (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, "
+                      "description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"
+                      "INSERT INTO channels VALUES (1, 'kept', 'Kept', '', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z');")
+    old.close()
+    lib = Library(tmp_path / "old")
+    channel = lib.get_channel("kept")
+    assert channel["title"] == "Kept" and channel["pinned"] is False and channel["folder_id"] is None
+
+
+def test_discover_passes_no_images_on(client, monkeypatch):
+    import httpx
+    from cairn import discover
+
+    seen = {}
+
+    def answer(request):
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"total_pages": 3, "blocks": [
+            {"id": 1, "class": "Image", "title": "stones.jpg", "user": {"full_name": "Ann"},
+             "image": {"thumb": {"url": "https://images.are.na/x"}},
+             "source": {"url": "https://example.org/stones.jpg"}},
+            {"id": 2, "class": "Image", "title": "upload", "source": {"url": "https://arena-images-temp.s3.amazonaws.com/a.jpg"}},
+            {"id": 3, "class": "Text", "title": "", "content": "a   note\nabout cairns"},
+        ], "channels": [{"id": 9, "title": "Piles", "slug": "piles", "owner_slug": "ann", "length": 4,
+                         "user": {"full_name": "Ann", "avatar": "https://static.avatars.are.na/a.png"}}]})
+
+    real = httpx.Client
+    monkeypatch.setattr(discover, "_client", lambda: real(transport=httpx.MockTransport(answer)))
+    found = client.get("/api/discover", params={"q": "  cairn  piles "}).json()
+    assert "q=cairn+piles" in seen["url"] and found["pages"] == 3
+    assert "are.na/x" not in str(found) and "avatars" not in str(found), "no Are.na images are passed on"
+    first, upload, note = found["blocks"]
+    assert first["source_url"] == "https://example.org/stones.jpg" and first["by"] == "Ann"
+    assert upload["source_url"] == "" and upload["arena_url"] == "https://www.are.na/block/2"
+    assert note["text"] == "a note about cairns"
+    assert found["channels"][0]["arena_url"] == "https://www.are.na/ann/piles"
+    assert client.get("/api/discover", params={"q": ""}).json()["blocks"] == []
+
+    monkeypatch.setattr(discover, "_client", lambda: real(transport=httpx.MockTransport(lambda r: httpx.Response(403))))
+    assert client.get("/api/discover", params={"q": "x"}).status_code == 502
+
+
+def test_save_without_fetching(client, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the page must not be requested")
+
+    monkeypatch.setattr(web, "fetch", refuse)
+    monkeypatch.setattr(web, "embed_for", lambda url, http: None)
+    client.post("/api/channels", json={"title": "Found"})
+    saved = client.post("/api/blocks", json={"channel": "found", "url": "https://www.are.na/block/2",
+                                             "title": "upload", "fetch": False}).json()
+    assert saved["kind"] == "link" and saved["title"] == "upload" and not saved["thumb_url"]
+
+
+def test_media_details_and_conversion(client, lib, tmp_path):
+    import shutil
+    import subprocess
+    import time
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    clip = tmp_path / "clip.avi"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=10",
+                    "-f", "lavfi", "-i", "sine=duration=2", "-shortest", "-c:v", "mpeg4", str(clip)], check=True)
+    made = upload(client, clip.read_bytes(), "clip.avi", "video/x-msvideo").json()
+    assert made["kind"] == "media" and made["width"] == 320 and abs(made["meta"]["duration"] - 2) < 0.3
+    assert made["meta"]["converting"] is True and made["thumb_url"]
+    for thread in getattr(lib, "converting", []):
+        thread.join(120)
+    ready = client.get(f"/api/blocks/{made['id']}").json()
+    assert ready["display_url"].endswith(".mp4") and "converting" not in ready["meta"]
+    playable = client.get(ready["display_url"], headers={"Range": "bytes=0-99"})
+    assert playable.status_code == 206 and len(playable.content) == 100, "videos can be seeked"
+
+    song = tmp_path / "tone.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=3", "-c:a", "aac", str(song)], check=True)
+    audio = upload(client, song.read_bytes(), "tone.m4a", "audio/mp4").json()
+    assert audio["kind"] == "media" and abs(audio["meta"]["duration"] - 3) < 0.3 and "converting" not in audio["meta"]
+    client.delete(f"/api/blocks/{made['id']}")
+    assert not any(p.endswith(".mp4") for p in stored_files(lib)), "the converted copy goes with its block"
+
+
+def test_animated_gif_is_marked(client):
+    frames = [Image.new("RGB", (60, 40), c) for c in ((255, 0, 0), (0, 0, 255))]
+    buf = io.BytesIO()
+    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=100, loop=0)
+    gif = upload(client, buf.getvalue(), "blink.gif", "image/gif").json()
+    assert gif["kind"] == "image" and gif["meta"]["animated"] is True
+    still = upload(client, png(), "still.png", "image/png").json()
+    assert "animated" not in still["meta"]
+
+
+def test_srcset_and_medium_copy_made_on_demand(client, lib):
+    client.post("/api/channels", json={"title": "Sharp"})
+    big = upload(client, png(size=(2000, 1500)), "big.png", "image/png", "sharp").json()
+    small = upload(client, png(size=(500, 400)), "small.png", "image/png", "sharp").json()
+    assert small["srcset"] == ""
+    parts = [p.split() for p in big["srcset"].split(", ")]
+    assert [w for _, w in parts] == ["640w", "1280w"]
+    medium = parts[1][0]
+    assert medium.startswith("/files/m/")
+    (lib.store.root / medium[len("/files/"):]).unlink(missing_ok=True)  # made on upload in the background; check on-demand too
+    r = client.get(medium)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
+    assert client.get("/files/m/ab/../../cairn.db").status_code == 404
+    assert client.get("/files/m/zz/notastem.webp").status_code == 404
+
+
+def test_feed_groups_connections_by_channel(client):
+    client.post("/api/channels", json={"title": "One"})
+    client.post("/api/channels", json={"title": "Two"})
+    for i in range(3):
+        upload(client, png(color=(i * 40, 10, 10)), f"a{i}.png", "image/png", "one")
+    client.post("/api/blocks", json={"channel": "two", "text": "a note"})
+    feed = client.get("/api/feed").json()
+    assert feed["total"] == 2
+    latest, earlier = feed["stories"]
+    assert (latest["channel"]["slug"], latest["count"], latest["noun"]) == ("two", 1, "text")
+    assert (earlier["channel"]["slug"], earlier["count"], earlier["noun"], len(earlier["items"])) == ("one", 3, "images", 3)

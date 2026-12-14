@@ -183,6 +183,7 @@ class Fetched:
     tmp: Path | None = None
     filename: str = ""
     error: str = ""
+    markup: str = ""  # the page's html, kept for reader extraction
 
 
 def _response_filename(response: httpx.Response) -> str:
@@ -224,8 +225,8 @@ def fetch(url: str, http: httpx.Client, new_tmp: Callable[[], Path]) -> Fetched:
                     data += chunk
                     if len(data) >= MAX_HTML_BYTES:
                         break
-                return Fetched("page", url=final, mime="text/html",
-                               page=parse_page(_decode(bytes(data), r), final))
+                markup = _decode(bytes(data), r)
+                return Fetched("page", url=final, mime="text/html", page=parse_page(markup, final), markup=markup)
             tmp = new_tmp()
             size = 0
             try:
@@ -268,3 +269,36 @@ def download_image(url: str, http: httpx.Client, new_tmp: Callable[[], Path]) ->
     except Exception:
         tmp.unlink(missing_ok=True)
         return None
+
+
+# ---- reader -------------------------------------------------------------------
+
+MIN_READER_WORDS = 80
+
+
+def extract_article(markup: str, url: str) -> str:
+    """The page's main text as markdown (no images: the page's CSP only shows stored files).
+    Empty when there's no real article to read."""
+    if not markup:
+        return ""
+    # Older hand-made sites lay text out in a table and separate paragraphs with <br><br>;
+    # the extractor would run all of it together. Only for pages written that way.
+    breaks = re.compile(r"(?:<br\s*/?>\s*){2,}", re.I)
+    if len(breaks.findall(markup)) > len(re.findall(r"<p[\s>]", markup, re.I)):
+        markup = re.sub(r"</?(?:table|tbody|tr|td|font)\b[^>]*>", "", markup, flags=re.I)
+        markup = breaks.sub("<p>", markup)
+        markup = re.sub(r"<body\b([^>]*)>", r"<body\1><p>", markup, count=1, flags=re.I)  # the text before the first break
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        import trafilatura
+
+        try:
+            text = trafilatura.extract(
+                markup, url=url, output_format="markdown", include_links=True, include_images=False,
+                include_comments=False, include_tables=True, favor_recall=True,
+            ) or ""
+        except Exception:
+            return ""
+    return text.strip() if len(text.split()) >= MIN_READER_WORDS else ""
