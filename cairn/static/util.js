@@ -1,5 +1,18 @@
 // Small helpers shared by the app: DOM building, the API client, formatting, toasts.
 
+// The path the app is served under: '' from the local server, e.g. '/cairn' on GitHub Pages
+// (set by the page as <html data-base>). App routes are written without it and gain it here.
+export const BASE = (document.documentElement.dataset.base || '').replace(/\/+$/, '');
+export const withBase = url =>
+  BASE && typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') ? BASE + url : url;
+// An address's app route (its path with the base taken off), or null if it is outside the app.
+export function routeOf(pathname) {
+  if (!BASE) return pathname;
+  if (pathname === BASE) return '/';
+  return pathname.startsWith(BASE + '/') ? pathname.slice(BASE.length) : null;
+}
+export const here = () => routeOf(location.pathname) ?? location.pathname;
+
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
   for (const [key, value] of Object.entries(props || {})) {
@@ -7,6 +20,7 @@ export function h(tag, props, ...kids) {
     if (key === 'class') el.className = value;
     else if (key === 'dataset') Object.assign(el.dataset, value);
     else if (key === 'html') el.innerHTML = value; // only ever server-rendered, sanitised markdown
+    else if (key === 'href') el.setAttribute('href', withBase(value));
     else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2), value);
     else if (key in el && typeof value !== 'string') el[key] = value;
     else el.setAttribute(key, value === true ? '' : value);
@@ -19,6 +33,8 @@ export function h(tag, props, ...kids) {
 }
 
 export async function api(method, url, body) {
+  // In the browser-only build (GitHub Pages) the library runs in a worker instead of a server.
+  if (window.cairnBackend) return window.cairnBackend.api(method, url, body);
   const init = { method, headers: {} };
   if (body instanceof Blob) {
     init.body = body;

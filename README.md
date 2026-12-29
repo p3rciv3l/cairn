@@ -19,6 +19,20 @@ not affiliated with Are.na and uses none of its code, name or assets; it can imp
 That is `uv run python -m cairn --open`: it installs what it needs on first run, serves the app at
 <http://127.0.0.1:4747> and opens it. Stop it with `Ctrl-C`. Requires [uv](https://docs.astral.sh/uv/).
 
+## Or use it in your browser
+
+<https://p3rciv3l.github.io/cairn/> runs the same cairn with nothing to install: the real Python
+library runs in your browser (Pyodide, in a Web Worker), and your library is kept in that browser's
+storage, on your device. The first visit downloads about 15 MB. Differences from the desktop app:
+
+- Saving a link only reads pages whose sites allow it from a browser (YouTube, Vimeo and Are.na do), so
+  most links are kept with their address as the title and no preview; there is no Reader view.
+- No video conversion, video stills or document thumbnails (those need ffmpeg and Quick Look).
+- Importing from Are.na is the desktop command only. Clearing the site's data in your browser deletes
+  the library: export channels you want to keep.
+
+`pages/` holds what makes this work; `pages/deploy` rebuilds it and publishes it to the `gh-pages` branch.
+
 ## What it does
 
 - **Channels** hold blocks and other channels. Drag tiles to reorder them.

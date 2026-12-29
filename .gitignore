@@ -6,3 +6,7 @@ __pycache__/
 .claude/
 # a library kept inside the repo (CAIRN_HOME=./data) must never be committed
 /data/
+
+# browser-only build (pages/build.py) and its wheel cache
+/_site/
+/.cache/

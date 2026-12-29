@@ -1,0 +1,17 @@
+#!/bin/sh
+# Build the browser-only cairn and publish it to the gh-pages branch (GitHub Pages serves it).
+# Only _site/ is committed there, as a single fresh commit; your working tree is not touched.
+set -eu
+cd "$(dirname "$0")/.."
+remote_url=$(git remote get-url origin)
+source_rev=$(git rev-parse --short HEAD)
+uv run python pages/build.py --out _site --base "${CAIRN_PAGES_BASE-/cairn}"
+cd _site
+rm -rf .git
+git init -q -b gh-pages
+git add -A
+git -c user.name="$(git -C .. config user.name)" -c user.email="$(git -C .. config user.email)" \
+  commit -q -m "Browser-only cairn, built from $source_rev"
+git push -q --force "$remote_url" gh-pages
+rm -rf .git
+echo "published $source_rev to gh-pages"

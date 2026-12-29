@@ -1,4 +1,4 @@
-import { h, api, enc, isUrl, plural, ago, day, bytes, toast } from './util.js';
+import { h, api, enc, isUrl, plural, ago, day, bytes, toast, withBase, routeOf, here } from './util.js';
 
 const $ = id => document.getElementById(id);
 const els = {
@@ -16,17 +16,17 @@ const BLOCK_PATH = /^\/b\/(\d+)$/;
 
 function navigate(to, { replace = false } = {}) {
   const toBlock = BLOCK_PATH.test(to.split('?')[0]);
-  const fromBlock = BLOCK_PATH.test(location.pathname);
+  const fromBlock = BLOCK_PATH.test(here());
   // remember that the block was opened from inside the app, so closing it can simply go back
   const data = toBlock ? (fromBlock ? history.state : { viaApp: true }) : null;
-  history[replace ? 'replaceState' : 'pushState'](data, '', to);
+  history[replace ? 'replaceState' : 'pushState'](data, '', withBase(to));
   route();
 }
 
 async function route() {
   closeMenu();
   closeModal();
-  const path = location.pathname;
+  const path = here();
   const full = path + location.search;
   const block = BLOCK_PATH.exec(path);
   if (block) return openViewer(Number(block[1]));
@@ -1297,7 +1297,7 @@ async function searchPage() {
    channels, drawn by Are.na in your browser. cairn stores none of it; saving is up to you.
    Are.na's own top bar (fixed, 55px) is trimmed off so the two bars don't stack. */
 // Whose library this is: the feed reads “<name> connected …”.
-const OWNER_NAME = 'Avinash Krishna';
+const OWNER_NAME = document.documentElement.dataset.owner || 'Avinash Krishna'; // the Pages build sets "You"
 const ARENA = 'https://www.are.na';
 /* Explore keeps one frame alive outside the page, so it boots once (in the background, shortly
    after cairn opens) and switching back to it is instant. Searches get a fresh frame each time. */
@@ -1595,7 +1595,7 @@ function shortcutsDialog() {
     channel: !!page.channel && !state.viewer,
     grid: !!page.grid && !state.viewer,
     adding: !!page.focusAdd && !state.viewer,
-    profile: location.pathname.startsWith('/profile') && !state.viewer,
+    profile: here().startsWith('/profile') && !state.viewer,
     selecting: selection.active,
   };
   const S = (title, rows, sub = null) => ({ title, sub, rows });
@@ -1647,7 +1647,7 @@ function runPalette(i, newTab = false) {
   const row = palette.rows[i];
   if (!row) return;
   if (row.keep) return row.run();
-  if (newTab && row.href) return window.open(row.href, '_blank', 'noopener');
+  if (newTab && row.href) return window.open(withBase(row.href), '_blank', 'noopener');
   if (palette.modal) palette.restore = null;
   closePalette();
   els.search.blur();
@@ -1948,7 +1948,7 @@ async function openViewer(id) {
     toast(err.message === `no block ${id}` ? 'That block no longer exists.' : err.message, { error: true });
     return leaveViewer();
   }
-  if (location.pathname !== `/b/${id}`) return; // moved on while loading
+  if (here() !== `/b/${id}`) return; // moved on while loading
   const editing = state.editNext === id;
   state.editNext = null;
   drawViewer(block, { editing });
@@ -1981,7 +1981,7 @@ function leaveViewer() {
 
 async function stepViewer(direction) {
   const viewer = state.viewer;
-  const shown = BLOCK_PATH.exec(location.pathname);
+  const shown = BLOCK_PATH.exec(here());
   if (!viewer || viewer.editing || !shown) return;
   // step from the address, not the drawn block, so quick repeated presses each count
   const current = Number(shown[1]);
@@ -1992,8 +1992,8 @@ async function stepViewer(direction) {
     await around.grid.more();
     target = neighbours(current)?.next ?? null;
   }
-  if (target == null || location.pathname !== `/b/${current}`) return;
-  history.replaceState(history.state, '', `/b/${target}`);
+  if (target == null || here() !== `/b/${current}`) return;
+  history.replaceState(history.state, '', withBase(`/b/${target}`));
   route();
 }
 
@@ -2257,7 +2257,7 @@ function drawViewer(block, { editing = false, intent = null } = {}) {
     if (state.page?.grid) state.page.grid.remove(`block:${block.id}`); else state.dirty = true;
     state.page?.refresh?.();
     toast('Block deleted');
-    if (target != null) { history.replaceState(history.state, '', `/b/${target}`); route(); } else leaveViewer();
+    if (target != null) { history.replaceState(history.state, '', withBase(`/b/${target}`)); route(); } else leaveViewer();
   };
   const disconnect = async channel => {
     try {
@@ -2346,9 +2346,10 @@ document.addEventListener('click', event => {
   const link = event.target.closest?.('a[href]');
   if (!link || link.target || link.hasAttribute('download')) return;
   const url = new URL(link.href, location.href);
-  if (url.origin !== location.origin || /^\/(api|files|static)\//.test(url.pathname)) return;
+  const path = url.origin === location.origin ? routeOf(url.pathname) : null;
+  if (path == null || /^\/(api|files|static)\//.test(path)) return;
   event.preventDefault();
-  navigate(url.pathname + url.search);
+  navigate(path + url.search);
 });
 
 window.addEventListener('popstate', route);
@@ -2410,7 +2411,7 @@ document.addEventListener('keydown', event => {
   else if (event.key === 'f') {
     event.preventDefault();
     if (state.page?.channel) scopedSearch(state.page.channel);
-    else if (location.pathname.startsWith('/profile')) openScopedPalette({ label: OWNER_NAME });
+    else if (here().startsWith('/profile')) openScopedPalette({ label: OWNER_NAME });
     else { els.search.focus(); els.search.select(); }
   }
   else if (event.key === 's' && state.page?.grid) { event.preventDefault(); if (selection.active) clearSelection(); else startSelection(); }
