@@ -1,0 +1,16 @@
+{
+  "sources": [
+    "cairn/__init__.py",
+    "cairn/db.py",
+    "cairn/discover.py",
+    "cairn/library.py",
+    "cairn/store.py",
+    "cairn/web.py",
+    "browser_backend.py"
+  ],
+  "wheels": [
+    "markdown_it_py-4.3.0-py3-none-any.whl",
+    "mdurl-0.1.2-py3-none-any.whl",
+    "linkify_it_py-2.2.0-py3-none-any.whl"
+  ]
+}
